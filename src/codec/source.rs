@@ -11,22 +11,23 @@ const NULL: u8 = 0;
 
 pub struct SourceCodec;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SourcePacket {
     pub id: i32,
     pub r#type: i32,
     pub body: Vec<u8>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum SourceCodecError {
     PacketTooLarge,
     PacketTooSmall,
     UnexpectedNullTerminator,
+    MissingNullTerminator,
 }
 
 impl SourceCodec {
-    pub fn encode(&self, packet: SourcePacket) -> Result<Vec<u8>, SourceCodecError> {
+    pub fn encode(&self, packet: &SourcePacket) -> Result<Vec<u8>, SourceCodecError> {
         if packet.body.contains(&NULL) {
             return Err(SourceCodecError::UnexpectedNullTerminator);
         }
@@ -55,6 +56,10 @@ impl SourceCodec {
             return Err(SourceCodecError::PacketTooSmall);
         }
 
+        if !bytes.ends_with(&[NULL, NULL]) {
+            return Err(SourceCodecError::MissingNullTerminator);
+        }
+
         let _size = bytes.get_i32_le();
         let id = bytes.get_i32_le();
         let r#type: i32 = bytes.get_i32_le();
@@ -66,5 +71,141 @@ impl SourceCodec {
         }
 
         Ok(SourcePacket { id, r#type, body })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_encode() {
+        let codec: SourceCodec = SourceCodec;
+
+        let packet = SourcePacket {
+            id: 42,
+            r#type: SERVERDATA_AUTH,
+            body: b"password".to_vec(),
+        };
+
+        let expected = [
+            0x12, 0x00, 0x00, 0x00, // size: 18
+            0x2A, 0x00, 0x00, 0x00, // id: 42
+            0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
+            b'p', b'a', b's', b's', b'w', b'o', b'r', b'd', // body
+            0x00, 0x00, // null terminators
+        ];
+
+        let encoded = codec.encode(&packet).unwrap();
+
+        assert_eq!(encoded, expected);
+    }
+
+    #[test]
+    fn test_encode_unexpected_null_terminator() {
+        let codec: SourceCodec = SourceCodec;
+
+        let packet = SourcePacket {
+            id: 42,
+            r#type: SERVERDATA_AUTH,
+            body: b"password\0".to_vec(),
+        };
+
+        let expected = SourceCodecError::UnexpectedNullTerminator;
+
+        let encoded = codec.encode(&packet).unwrap_err();
+
+        assert_eq!(encoded, expected)
+    }
+
+    #[test]
+    fn test_encode_packet_too_large() {
+        let codec: SourceCodec = SourceCodec;
+
+        let packet = SourcePacket {
+            id: 42,
+            r#type: SERVERDATA_AUTH,
+            body: vec![1; 4096],
+        };
+
+        let expected = SourceCodecError::PacketTooLarge;
+
+        let encoded = codec.encode(&packet).unwrap_err();
+
+        assert_eq!(encoded, expected)
+    }
+
+    #[test]
+    fn decode() {
+        let codec: SourceCodec = SourceCodec;
+
+        let packet = [
+            0x12, 0x00, 0x00, 0x00, // size: 18
+            0x2A, 0x00, 0x00, 0x00, // id: 42
+            0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
+            b'p', b'a', b's', b's', b'w', b'o', b'r', b'd', // body
+            0x00, 0x00, // null terminators
+        ];
+
+        let expected = SourcePacket {
+            id: 42,
+            r#type: SERVERDATA_AUTH,
+            body: b"password".to_vec(),
+        };
+
+        let decoded = codec.decode(&packet).unwrap();
+
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn test_decode_packet_too_small() {
+        let codec: SourceCodec = SourceCodec;
+
+        let packet = [0x00];
+
+        let expected = SourceCodecError::PacketTooSmall;
+
+        let decoded = codec.decode(&packet).unwrap_err();
+
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn decode_missing_null_terminator() {
+        let codec: SourceCodec = SourceCodec;
+
+        let packet = [
+            0x12, 0x00, 0x00, 0x00, // size: 18
+            0x2A, 0x00, 0x00, 0x00, // id: 42
+            0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
+            b'p', b'a', b's', b's', b'w', b'o', b'r', b'd', // body
+            0x00, // null terminators
+        ];
+
+        let expected = SourceCodecError::MissingNullTerminator;
+
+        let decoded = codec.decode(&packet).unwrap_err();
+
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn decode_unexpected_null_terminator() {
+        let codec: SourceCodec = SourceCodec;
+
+        let packet = [
+            0x12, 0x00, 0x00, 0x00, // size: 18
+            0x2A, 0x00, 0x00, 0x00, // id: 42
+            0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
+            b'p', b'a', b's', b's', b'w', b'o', b'r', b'd', 0x00, // body
+            0x00, 0x00, // null terminators
+        ];
+
+        let expected = SourceCodecError::UnexpectedNullTerminator;
+
+        let decoded = codec.decode(&packet).unwrap_err();
+
+        assert_eq!(decoded, expected);
     }
 }

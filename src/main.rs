@@ -1,3 +1,16 @@
+use cornflower::codec::source::SourceCodec;
+
 fn main() {
-    println!("Hello, world!");
+    let codec = SourceCodec;
+
+    let data = vec![
+        0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x70, 0x61, 0x73,
+        0x73, 0x77, 0x72, 0x64, 0x00, 0x00,
+    ];
+
+    let decoded = codec.decode(&data).expect("Failed");
+
+    println!("{:?}", String::from_utf8(decoded.body));
+
+    ()
 }

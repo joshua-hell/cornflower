@@ -1,4 +1,4 @@
-use cornflower::codec::source::SourceCodec;
+use cornflower::rcon::codec::{Codec, source::SourceCodec};
 
 fn main() {
     let codec = SourceCodec;
@@ -11,6 +11,4 @@ fn main() {
     let decoded = codec.decode(&data).expect("Failed");
 
     println!("{:?}", String::from_utf8(decoded.body));
-
-    ()
 }

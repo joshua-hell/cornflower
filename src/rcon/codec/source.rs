@@ -1,5 +1,7 @@
 use bytes::{Buf, BufMut, BytesMut};
 
+use crate::rcon::codec::{Codec, CodecError};
+
 pub const SERVERDATA_AUTH: i32 = 3;
 pub const SERVERDATA_EXECCOMMAND: i32 = 2;
 pub const SERVERDATA_AUTH_RESPONSE: i32 = 2;
@@ -18,24 +20,18 @@ pub struct SourcePacket {
     pub body: Vec<u8>,
 }
 
-#[derive(Debug, PartialEq)]
-pub enum SourceCodecError {
-    PacketTooLarge,
-    PacketTooSmall,
-    UnexpectedNullTerminator,
-    MissingNullTerminator,
-}
+impl Codec for SourceCodec {
+    type Packet = SourcePacket;
 
-impl SourceCodec {
-    pub fn encode(&self, packet: &SourcePacket) -> Result<Vec<u8>, SourceCodecError> {
+    fn encode(&self, packet: &Self::Packet) -> Result<Vec<u8>, CodecError> {
         if packet.body.contains(&NULL) {
-            return Err(SourceCodecError::UnexpectedNullTerminator);
+            return Err(CodecError::UnexpectedNullTerminator);
         }
 
         let size = packet.body.len() + 10;
 
         if size > MAX_PACKET_SIZE {
-            return Err(SourceCodecError::PacketTooLarge);
+            return Err(CodecError::PacketTooLarge);
         }
 
         let mut bytes = BytesMut::with_capacity(size + 4);
@@ -49,15 +45,15 @@ impl SourceCodec {
         Ok(bytes.freeze().to_vec())
     }
 
-    pub fn decode(&self, data: &[u8]) -> Result<SourcePacket, SourceCodecError> {
+    fn decode(&self, data: &[u8]) -> Result<Self::Packet, CodecError> {
         let mut bytes: &[u8] = data;
 
         if bytes.len() < 14 {
-            return Err(SourceCodecError::PacketTooSmall);
+            return Err(CodecError::PacketTooSmall);
         }
 
         if !bytes.ends_with(&[NULL, NULL]) {
-            return Err(SourceCodecError::MissingNullTerminator);
+            return Err(CodecError::MissingNullTerminator);
         }
 
         let _size = bytes.get_i32_le();
@@ -67,10 +63,10 @@ impl SourceCodec {
         let body = bytes[..bytes.len() - 2].to_vec();
 
         if body.contains(&NULL) {
-            return Err(SourceCodecError::UnexpectedNullTerminator);
+            return Err(CodecError::UnexpectedNullTerminator);
         }
 
-        Ok(SourcePacket { id, r#type, body })
+        Ok(Self::Packet { id, r#type, body })
     }
 }
 
@@ -111,7 +107,7 @@ mod tests {
             body: b"password\0".to_vec(),
         };
 
-        let expected = SourceCodecError::UnexpectedNullTerminator;
+        let expected = CodecError::UnexpectedNullTerminator;
 
         let encoded = codec.encode(&packet).unwrap_err();
 
@@ -128,7 +124,7 @@ mod tests {
             body: vec![1; 4096],
         };
 
-        let expected = SourceCodecError::PacketTooLarge;
+        let expected = CodecError::PacketTooLarge;
 
         let encoded = codec.encode(&packet).unwrap_err();
 
@@ -164,7 +160,7 @@ mod tests {
 
         let packet = [0x00];
 
-        let expected = SourceCodecError::PacketTooSmall;
+        let expected = CodecError::PacketTooSmall;
 
         let decoded = codec.decode(&packet).unwrap_err();
 
@@ -183,7 +179,7 @@ mod tests {
             0x00, // null terminators
         ];
 
-        let expected = SourceCodecError::MissingNullTerminator;
+        let expected = CodecError::MissingNullTerminator;
 
         let decoded = codec.decode(&packet).unwrap_err();
 
@@ -202,7 +198,7 @@ mod tests {
             0x00, 0x00, // null terminators
         ];
 
-        let expected = SourceCodecError::UnexpectedNullTerminator;
+        let expected = CodecError::UnexpectedNullTerminator;
 
         let decoded = codec.decode(&packet).unwrap_err();
 

@@ -1,6 +1,6 @@
 use bytes::{Buf, BufMut, BytesMut};
 
-use crate::rcon::codec::{Codec, CodecError};
+use crate::rcon::{Codec, CodecError};
 
 pub const SERVERDATA_AUTH: i32 = 3;
 pub const SERVERDATA_EXECCOMMAND: i32 = 2;

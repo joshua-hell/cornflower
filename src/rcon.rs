@@ -1,12 +1,20 @@
 use async_trait::async_trait;
+use thiserror::Error;
 
 pub mod source;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Error, PartialEq)]
 pub enum CodecError {
-    PacketTooLarge,
-    PacketTooSmall,
+    #[error("packet is too large, max: {max}, got: {got}")]
+    PacketTooLarge { max: usize, got: usize },
+
+    #[error("packet is too small, min: {min}, got: {got}")]
+    PacketTooSmall { min: usize, got: usize },
+
+    #[error("unexpected null terminator")]
     UnexpectedNullTerminator,
+
+    #[error("missing null terminator")]
     MissingNullTerminator,
 }
 
@@ -17,20 +25,22 @@ pub trait Codec {
     fn decode(&self, data: &[u8]) -> Result<Self::Packet, CodecError>;
 }
 
+#[derive(Debug, Error, PartialEq)]
 pub enum ClientError {}
 
-pub struct ClientSettings {}
+pub struct ConnectionConfig {
+    pub address: String,
+    pub authentication: Authentication,
+}
 
 pub enum Authentication {
-    Password { password: String },
+    None,
+    Password(String),
 }
 
 #[async_trait]
 pub trait Client {
-    async fn connect(
-        settings: ClientSettings,
-        authentication: Authentication,
-    ) -> Result<Self, ClientError>
+    async fn connect(config: &ConnectionConfig) -> Result<Self, ClientError>
     where
         Self: Sized;
 

@@ -1,12 +1,15 @@
+use async_trait::async_trait;
 use bytes::{Buf, BufMut, BytesMut};
+use tokio::net::TcpStream;
 
-use crate::rcon::{Codec, CodecError};
+use crate::rcon::{Client, ClientError, Codec, CodecError, ConnectionConfig};
 
 pub const SERVERDATA_AUTH: i32 = 3;
 pub const SERVERDATA_EXECCOMMAND: i32 = 2;
 pub const SERVERDATA_AUTH_RESPONSE: i32 = 2;
 pub const SERVERDATA_RESPONSE_VALUE: i32 = 0;
 
+const MIN_PACKET_SIZE: usize = 14;
 const MAX_PACKET_SIZE: usize = 4096;
 
 const NULL: u8 = 0;
@@ -31,7 +34,10 @@ impl Codec for SourceCodec {
         let size = packet.body.len() + 10;
 
         if size > MAX_PACKET_SIZE {
-            return Err(CodecError::PacketTooLarge);
+            return Err(CodecError::PacketTooLarge {
+                max: MAX_PACKET_SIZE,
+                got: size,
+            });
         }
 
         let mut bytes = BytesMut::with_capacity(size + 4);
@@ -48,8 +54,13 @@ impl Codec for SourceCodec {
     fn decode(&self, data: &[u8]) -> Result<Self::Packet, CodecError> {
         let mut bytes: &[u8] = data;
 
-        if bytes.len() < 14 {
-            return Err(CodecError::PacketTooSmall);
+        let size = bytes.len();
+
+        if size < MIN_PACKET_SIZE {
+            return Err(CodecError::PacketTooSmall {
+                min: MIN_PACKET_SIZE,
+                got: size,
+            });
         }
 
         if !bytes.ends_with(&[NULL, NULL]) {
@@ -67,6 +78,25 @@ impl Codec for SourceCodec {
         }
 
         Ok(Self::Packet { id, r#type, body })
+    }
+}
+
+pub struct SourceClient {
+    stream: TcpStream,
+}
+
+#[async_trait]
+impl Client for SourceClient {
+    async fn connect(config: &ConnectionConfig) -> Result<Self, ClientError> {
+        todo!()
+    }
+
+    async fn execute(&self, command: &[u8]) -> Result<(), ClientError> {
+        todo!()
+    }
+
+    async fn close(self) -> Result<(), ClientError> {
+        todo!()
     }
 }
 
@@ -124,7 +154,10 @@ mod tests {
             body: vec![1; 4096],
         };
 
-        let expected = CodecError::PacketTooLarge;
+        let expected = CodecError::PacketTooLarge {
+            max: MAX_PACKET_SIZE,
+            got: 4106,
+        };
 
         let encoded = codec.encode(&packet).unwrap_err();
 
@@ -160,7 +193,10 @@ mod tests {
 
         let packet = [0x00];
 
-        let expected = CodecError::PacketTooSmall;
+        let expected = CodecError::PacketTooSmall {
+            min: MIN_PACKET_SIZE,
+            got: 1,
+        };
 
         let decoded = codec.decode(&packet).unwrap_err();
 

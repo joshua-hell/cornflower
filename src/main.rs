@@ -1,4 +1,4 @@
-use cornflower::rcon::codec::{Codec, source::SourceCodec};
+use cornflower::rcon::{Codec, source::SourceCodec};
 
 fn main() {
     let codec = SourceCodec;

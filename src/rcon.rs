@@ -1,3 +1,8 @@
+use std::{
+    io::{self, ErrorKind},
+    net::SocketAddr,
+};
+
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -16,6 +21,9 @@ pub enum CodecError {
 
     #[error("missing null terminator")]
     MissingNullTerminator,
+
+    #[error("malformed body")]
+    MalformedBody,
 }
 
 pub trait Codec {
@@ -26,10 +34,31 @@ pub trait Codec {
 }
 
 #[derive(Debug, Error, PartialEq)]
-pub enum ClientError {}
+pub enum ClientError {
+    #[error("{0}")]
+    IoError(ErrorKind),
+
+    #[error("{0}")]
+    CodecError(CodecError),
+
+    #[error("wrong authentication")]
+    AuthenticationError,
+}
+
+impl From<io::Error> for ClientError {
+    fn from(value: io::Error) -> Self {
+        ClientError::IoError(value.kind())
+    }
+}
+
+impl From<CodecError> for ClientError {
+    fn from(value: CodecError) -> Self {
+        ClientError::CodecError(value)
+    }
+}
 
 pub struct ConnectionConfig {
-    pub address: String,
+    pub address: SocketAddr,
     pub authentication: Authentication,
 }
 
@@ -40,11 +69,9 @@ pub enum Authentication {
 
 #[async_trait]
 pub trait Client {
-    async fn connect(config: &ConnectionConfig) -> Result<Self, ClientError>
+    async fn connect(config: ConnectionConfig) -> Result<Self, ClientError>
     where
         Self: Sized;
 
-    async fn execute(&self, command: &[u8]) -> Result<(), ClientError>;
-
-    async fn close(self) -> Result<(), ClientError>;
+    async fn execute(&mut self, command: &str) -> Result<String, ClientError>;
 }

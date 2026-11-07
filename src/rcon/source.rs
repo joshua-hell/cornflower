@@ -1,5 +1,7 @@
+//! Implementation for [Source RCON](https://developer.valvesoftware.com/wiki/Source_RCON_Protocol)
+
 use async_trait::async_trait;
-use bytes::{Buf, BufMut, BytesMut};
+use bytes::{Buf, BufMut};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -11,13 +13,20 @@ use crate::rcon::{
     Codec, CodecError, ConnectionConfig,
 };
 
+// request and response types decllared as described in the Valve RCON documentation
 pub const SERVERDATA_AUTH: i32 = 3;
 pub const SERVERDATA_EXECCOMMAND: i32 = 2;
 pub const SERVERDATA_AUTH_RESPONSE: i32 = 2;
 pub const SERVERDATA_RESPONSE_VALUE: i32 = 0;
 
-const MIN_PACKET_SIZE: usize = 14;
+/// The minimum size of a packet excluding the 4 bytes of the `size` field
+const MIN_PACKET_SIZE: usize = 10;
+
+/// The maximum size of a packet excluding the 4 bytes of the `size` field
 const MAX_PACKET_SIZE: usize = 4096;
+
+/// The number of bytes (4) of the `size` field (`i32`) in a packet
+const SIZE_FIELD_BYTES: usize = size_of::<i32>();
 
 const NULL: u8 = 0;
 
@@ -25,29 +34,45 @@ pub struct SourceCodec;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourcePacket {
+    /// The ID of the packet
     pub id: i32,
+
+    /// The type of the packet
     pub r#type: i32,
+
+    /// The body as raw bytes exluding the two trailing null terminators
     pub body: Vec<u8>,
+}
+
+impl SourceCodec {
+    fn check_packet_size(&self, packet_size: usize) -> Result<(), CodecError> {
+        if packet_size < MIN_PACKET_SIZE || packet_size > MAX_PACKET_SIZE {
+            return Err(CodecError::InvalidPacketSize(packet_size as isize));
+        }
+
+        Ok(())
+    }
+
+    fn check_unexpected_null(&self, bytes: &[u8]) -> Result<(), CodecError> {
+        if bytes.contains(&NULL) {
+            return Err(CodecError::UnexpectedNullTerminator);
+        }
+
+        Ok(())
+    }
 }
 
 impl Codec for SourceCodec {
     type Packet = SourcePacket;
 
     fn encode(&self, packet: &Self::Packet) -> Result<Vec<u8>, CodecError> {
-        if packet.body.contains(&NULL) {
-            return Err(CodecError::UnexpectedNullTerminator);
-        }
+        self.check_unexpected_null(&packet.body)?;
 
-        let size = packet.body.len() + 10;
+        let size: usize = packet.body.len() + MIN_PACKET_SIZE;
 
-        if size > MAX_PACKET_SIZE {
-            return Err(CodecError::PacketTooLarge {
-                max: MAX_PACKET_SIZE,
-                got: size,
-            });
-        }
+        self.check_packet_size(size)?;
 
-        let mut bytes = BytesMut::with_capacity(size + 4);
+        let mut bytes = Vec::with_capacity(size + SIZE_FIELD_BYTES);
 
         bytes.put_i32_le(size as i32);
         bytes.put_i32_le(packet.id);
@@ -55,34 +80,35 @@ impl Codec for SourceCodec {
         bytes.extend_from_slice(&packet.body);
         bytes.extend_from_slice(&[NULL, NULL]);
 
-        Ok(bytes.freeze().to_vec())
+        Ok(bytes)
     }
 
-    fn decode(&self, data: &[u8]) -> Result<Self::Packet, CodecError> {
-        let mut bytes: &[u8] = data;
+    fn decode(&self, bytes: &[u8]) -> Result<Self::Packet, CodecError> {
+        if bytes.len() < SIZE_FIELD_BYTES {
+            return Err(CodecError::IncompleteHeader);
+        }
 
-        let size = bytes.len();
+        let mut bytes = bytes;
 
-        if size < MIN_PACKET_SIZE {
-            return Err(CodecError::PacketTooSmall {
-                min: MIN_PACKET_SIZE,
-                got: size,
-            });
+        let raw_size = bytes.get_i32_le();
+        let size = usize::try_from(raw_size)
+            .map_err(|_| CodecError::InvalidPacketSize(raw_size as isize))?;
+
+        self.check_packet_size(size)?;
+
+        if bytes.len() != size {
+            return Err(CodecError::PacketSizeMismatch);
         }
 
         if !bytes.ends_with(&[NULL, NULL]) {
             return Err(CodecError::MissingNullTerminator);
         }
 
-        let _size = bytes.get_i32_le();
         let id = bytes.get_i32_le();
         let r#type: i32 = bytes.get_i32_le();
 
-        let body = bytes[..bytes.len() - 2].to_vec();
-
-        if body.contains(&NULL) {
-            return Err(CodecError::UnexpectedNullTerminator);
-        }
+        let body: Vec<u8> = bytes[..bytes.len() - 2].to_vec();
+        self.check_unexpected_null(&body)?;
 
         Ok(Self::Packet { id, r#type, body })
     }
@@ -173,10 +199,11 @@ impl Client for SourceClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::vec;
 
     #[test]
-    fn test_encode() {
-        let codec: SourceCodec = SourceCodec;
+    fn test_encode_success() {
+        let codec = SourceCodec;
 
         let packet = SourcePacket {
             id: 42,
@@ -198,8 +225,8 @@ mod tests {
     }
 
     #[test]
-    fn test_encode_unexpected_null_terminator() {
-        let codec: SourceCodec = SourceCodec;
+    fn test_encode_unexpected_null_terminator_fails() {
+        let codec = SourceCodec;
 
         let packet = SourcePacket {
             id: 42,
@@ -215,8 +242,8 @@ mod tests {
     }
 
     #[test]
-    fn test_encode_packet_too_large() {
-        let codec: SourceCodec = SourceCodec;
+    fn test_encode_packet_too_large_fails() {
+        let codec = SourceCodec;
 
         let packet = SourcePacket {
             id: 42,
@@ -224,10 +251,7 @@ mod tests {
             body: vec![1; 4096],
         };
 
-        let expected = CodecError::PacketTooLarge {
-            max: MAX_PACKET_SIZE,
-            got: 4106,
-        };
+        let expected = CodecError::InvalidPacketSize(4106);
 
         let encoded = codec.encode(&packet).unwrap_err();
 
@@ -235,8 +259,8 @@ mod tests {
     }
 
     #[test]
-    fn decode() {
-        let codec: SourceCodec = SourceCodec;
+    fn test_decode_success() {
+        let codec = SourceCodec;
 
         let packet = [
             0x12, 0x00, 0x00, 0x00, // size: 18
@@ -258,31 +282,15 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_packet_too_small() {
-        let codec: SourceCodec = SourceCodec;
-
-        let packet = [0x00];
-
-        let expected = CodecError::PacketTooSmall {
-            min: MIN_PACKET_SIZE,
-            got: 1,
-        };
-
-        let decoded = codec.decode(&packet).unwrap_err();
-
-        assert_eq!(decoded, expected);
-    }
-
-    #[test]
-    fn decode_missing_null_terminator() {
-        let codec: SourceCodec = SourceCodec;
+    fn test_decode_missing_null_terminator_fails() {
+        let codec = SourceCodec;
 
         let packet = [
-            0x12, 0x00, 0x00, 0x00, // size: 18
+            0x11, 0x00, 0x00, 0x00, // size: 17
             0x2A, 0x00, 0x00, 0x00, // id: 42
             0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
             b'p', b'a', b's', b's', b'w', b'o', b'r', b'd', // body
-            0x00, // null terminators
+            0x00, // missing terminator
         ];
 
         let expected = CodecError::MissingNullTerminator;
@@ -293,15 +301,15 @@ mod tests {
     }
 
     #[test]
-    fn decode_unexpected_null_terminator() {
-        let codec: SourceCodec = SourceCodec;
+    fn test_decode_unexpected_null_terminator_fails() {
+        let codec = SourceCodec;
 
         let packet = [
-            0x12, 0x00, 0x00, 0x00, // size: 18
+            0x13, 0x00, 0x00, 0x00, // size: 19
             0x2A, 0x00, 0x00, 0x00, // id: 42
             0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
-            b'p', b'a', b's', b's', b'w', b'o', b'r', b'd', 0x00, // body
-            0x00, 0x00, // null terminators
+            b'p', b'a', b's', b's', b'w', b'o', b'r', b'd', // body
+            0x00, 0x00, 0x00, // null terminators with one too much
         ];
 
         let expected = CodecError::UnexpectedNullTerminator;
@@ -309,5 +317,107 @@ mod tests {
         let decoded = codec.decode(&packet).unwrap_err();
 
         assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn test_decode_negative_size_fails() {
+        let codec = SourceCodec;
+
+        let packet = [
+            0xFF, 0xFF, 0xFF, 0xFF, // size: -1
+            0x2A, 0x00, 0x00, 0x00, // id: 42
+            0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
+            b'p', b'a', b's', b's', b'w', b'o', b'r', b'd', // body
+            0x00, 0x00, // null terminators
+        ];
+
+        let expected = CodecError::InvalidPacketSize(-1);
+
+        let decoded = codec.decode(&packet).unwrap_err();
+
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn test_decode_size_mismatch_larger_fails() {
+        let codec = SourceCodec;
+
+        let packet = [
+            0x1A, 0x00, 0x00, 0x00, // size: 26 (larger than the packet)
+            0x2A, 0x00, 0x00, 0x00, // id: 42
+            0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
+            0x00, 0x00, // null terminators
+        ];
+
+        let expected = CodecError::PacketSizeMismatch;
+
+        let decoded = codec.decode(&packet).unwrap_err();
+
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn test_decode_size_mismatch_smaller_fails() {
+        let codec = SourceCodec;
+
+        let packet = [
+            0x0A, 0x00, 0x00, 0x00, // size: 10 (smaller than the packet)
+            0x2A, 0x00, 0x00, 0x00, // id: 42
+            0x03, 0x00, 0x00, 0x00, // type: SERVERDATA_AUTH
+            0x01, 0x01, 0x01, 0x01, // body
+            0x00, 0x00, // null terminators
+        ];
+
+        let expected = CodecError::PacketSizeMismatch;
+
+        let decoded = codec.decode(&packet).unwrap_err();
+
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn test_decode_incomplete_header_fails() {
+        let codec = SourceCodec;
+
+        for len in 0..SIZE_FIELD_BYTES {
+            let packet = vec![0; len];
+
+            assert_eq!(
+                codec.decode(&packet).unwrap_err(),
+                CodecError::IncompleteHeader
+            );
+        }
+    }
+
+    #[test]
+    fn test_max_packet_size_success() {
+        let codec = SourceCodec;
+
+        let packet = SourcePacket {
+            id: 42,
+            r#type: SERVERDATA_EXECCOMMAND,
+            body: vec![1; MAX_PACKET_SIZE - MIN_PACKET_SIZE],
+        };
+
+        let encoded = codec.encode(&packet).unwrap();
+
+        assert_eq!(encoded.len(), MAX_PACKET_SIZE + SIZE_FIELD_BYTES);
+        assert_eq!(codec.decode(&encoded).unwrap(), packet);
+    }
+
+    #[test]
+    fn test_min_packet_size_success() {
+        let codec = SourceCodec;
+
+        let packet = SourcePacket {
+            id: 42,
+            r#type: SERVERDATA_EXECCOMMAND,
+            body: vec![],
+        };
+
+        let encoded = codec.encode(&packet).unwrap();
+
+        assert_eq!(encoded.len(), MIN_PACKET_SIZE + SIZE_FIELD_BYTES);
+        assert_eq!(codec.decode(&encoded).unwrap(), packet);
     }
 }

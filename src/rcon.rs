@@ -1,7 +1,6 @@
-use std::{
-    io::{self, ErrorKind},
-    net::SocketAddr,
-};
+//! Generic abstractions for all RCON implementations
+
+use std::io::{self, ErrorKind};
 
 use async_trait::async_trait;
 use thiserror::Error;
@@ -10,11 +9,14 @@ pub mod source;
 
 #[derive(Debug, Error, PartialEq)]
 pub enum CodecError {
-    #[error("packet is too large, max: {max}, got: {got}")]
-    PacketTooLarge { max: usize, got: usize },
+    #[error("invalid packet size: {0}")]
+    InvalidPacketSize(isize),
 
-    #[error("packet is too small, min: {min}, got: {got}")]
-    PacketTooSmall { min: usize, got: usize },
+    #[error("mismatch between the size field and the actual size")]
+    PacketSizeMismatch,
+
+    #[error("incomplete packet header")]
+    IncompleteHeader,
 
     #[error("unexpected null terminator")]
     UnexpectedNullTerminator,
@@ -29,7 +31,10 @@ pub enum CodecError {
 pub trait Codec {
     type Packet;
 
+    /// Encode a `Packet` into a series of bytes
     fn encode(&self, packet: &Self::Packet) -> Result<Vec<u8>, CodecError>;
+
+    /// Decode a series of bytes into a `Packet`
     fn decode(&self, data: &[u8]) -> Result<Self::Packet, CodecError>;
 }
 
@@ -58,7 +63,7 @@ impl From<CodecError> for ClientError {
 }
 
 pub struct ConnectionConfig {
-    pub address: SocketAddr,
+    pub address: String,
     pub authentication: Authentication,
 }
 

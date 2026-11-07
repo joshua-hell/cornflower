@@ -1,5 +1,7 @@
 //! Implementation for [Source RCON](https://developer.valvesoftware.com/wiki/Source_RCON_Protocol)
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use bytes::{Buf, BufMut};
 use tokio::{
@@ -10,10 +12,10 @@ use tokio::{
 use crate::rcon::{
     Authentication, Client,
     ClientError::{self},
-    Codec, CodecError, ConnectionConfig,
+    Codec, CodecError, ConnectionConfig, with_timeout,
 };
 
-// request and response types decllared as described in the Valve RCON documentation
+// request and response types declared as described in the Valve RCON documentation
 pub const SERVERDATA_AUTH: i32 = 3;
 pub const SERVERDATA_EXECCOMMAND: i32 = 2;
 pub const SERVERDATA_AUTH_RESPONSE: i32 = 2;
@@ -117,6 +119,7 @@ impl Codec for SourceCodec {
 pub struct SourceClient {
     codec: SourceCodec,
     stream: TcpStream,
+    timeout: Duration,
     next_id: i32,
 }
 
@@ -126,17 +129,56 @@ impl SourceClient {
     }
 
     async fn read_next_packet(&mut self) -> Result<SourcePacket, ClientError> {
-        // read expected size of packet
         let mut size_bytes = [0; 4];
         self.stream.read_exact(&mut size_bytes).await?;
         let size = i32::from_le_bytes(size_bytes) as usize;
 
-        // read all bytes of the packet and prepend packet size
-        let mut bytes = vec![0; 4 + size];
-        bytes[..4].copy_from_slice(&size_bytes);
-        self.stream.read_exact(&mut bytes[4..]).await?;
+        self.codec.check_packet_size(size)?;
+
+        let mut bytes = vec![0; SIZE_FIELD_BYTES + size];
+        bytes[..SIZE_FIELD_BYTES].copy_from_slice(&size_bytes);
+        self.stream
+            .read_exact(&mut bytes[SIZE_FIELD_BYTES..])
+            .await?;
 
         Ok(self.codec.decode(&bytes)?)
+    }
+
+    async fn authenticate(&mut self, authentication: Authentication) -> Result<(), ClientError> {
+        let password = match authentication {
+            Authentication::None => String::from(""),
+            Authentication::Password(password) => password,
+        };
+
+        let auth_packet = SourcePacket {
+            id: self.next_id,
+            r#type: SERVERDATA_AUTH,
+            body: password.into_bytes(),
+        };
+
+        self.write_packet(&auth_packet).await?;
+
+        loop {
+            let response = self.read_next_packet().await?;
+
+            println!("{response:?}");
+
+            if response.r#type != SERVERDATA_AUTH_RESPONSE {
+                continue;
+            }
+
+            if response.id == -1 {
+                return Err(ClientError::AuthenticationError);
+            }
+
+            if response.id != auth_packet.id {
+                return Err(ClientError::IdMismatch);
+            }
+
+            break;
+        }
+
+        Ok(())
     }
 
     fn next_request_id(&mut self) -> i32 {
@@ -150,49 +192,36 @@ impl Client for SourceClient {
     async fn connect(config: ConnectionConfig) -> Result<Self, ClientError> {
         let codec = SourceCodec;
 
-        let stream = TcpStream::connect(&config.address).await?;
+        let stream = with_timeout(config.timeout, TcpStream::connect(&config.address)).await?;
 
         let mut client = SourceClient {
             codec,
             stream,
-            next_id: 1,
+            next_id: 0,
+            timeout: config.timeout,
         };
 
-        let password = match config.authentication {
-            Authentication::None => String::from(""),
-            Authentication::Password(password) => password,
-        };
-
-        let auth_packet = SourcePacket {
-            id: 1,
-            r#type: SERVERDATA_AUTH,
-            body: password.into_bytes(),
-        };
-
-        client.write_packet(&auth_packet).await?;
-
-        let auth_packet = client.read_next_packet().await?;
-
-        if auth_packet.id == -1 {
-            return Err(ClientError::AuthenticationError);
-        }
+        with_timeout(config.timeout, client.authenticate(config.authentication)).await?;
 
         Ok(client)
     }
 
     async fn execute(&mut self, command: &str) -> Result<String, ClientError> {
-        let packet = SourcePacket {
-            id: self.next_request_id(),
-            r#type: SERVERDATA_EXECCOMMAND,
-            body: command.into(),
-        };
+        with_timeout(self.timeout, async {
+            let packet = SourcePacket {
+                id: self.next_request_id(),
+                r#type: SERVERDATA_EXECCOMMAND,
+                body: command.into(),
+            };
 
-        self.write_packet(&packet).await?;
+            self.write_packet(&packet).await?;
 
-        let answer = self.read_next_packet().await?;
+            let answer = self.read_next_packet().await?;
 
-        Ok(String::from_utf8(answer.body)
-            .map_err(|_| ClientError::CodecError(CodecError::MalformedBody))?)
+            String::from_utf8(answer.body)
+                .map_err(|_| ClientError::CodecError(CodecError::MalformedBody))
+        })
+        .await
     }
 }
 

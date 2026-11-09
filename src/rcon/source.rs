@@ -24,8 +24,11 @@ pub const SERVERDATA_RESPONSE_VALUE: i32 = 0;
 /// The minimum size of a packet excluding the 4 bytes of the `size` field
 const MIN_PACKET_SIZE: usize = 10;
 
-/// The maximum size of a packet excluding the 4 bytes of the `size` field
-const MAX_PACKET_SIZE: usize = 4096;
+/// The maximum size of an outgoing packet excluding the 4 bytes of the `size` field
+const MAX_PACKET_SIZE_OUTGOING: usize = 4096;
+
+/// The maximum size of an incoming packet excluding the 4 bytes of the `size` field
+const MAX_PACKET_SIZE_INCOMING: usize = 4 * 1024 * 1024; // 4 MiB
 
 /// The number of bytes (4) of the `size` field (`i32`) in a packet
 const SIZE_FIELD_BYTES: usize = size_of::<i32>();
@@ -47,8 +50,9 @@ pub struct SourcePacket {
 }
 
 impl SourceCodec {
-    fn check_packet_size(&self, packet_size: usize) -> Result<(), CodecError> {
-        if packet_size < MIN_PACKET_SIZE || packet_size > MAX_PACKET_SIZE {
+    // Configurable packet size as opposed to Valve's Source RCON documentation since Source2 doesn't seem to have a  packet size
+    fn check_packet_size(&self, packet_size: usize, max_size: usize) -> Result<(), CodecError> {
+        if packet_size < MIN_PACKET_SIZE || packet_size > max_size {
             return Err(CodecError::InvalidPacketSize(packet_size as isize));
         }
 
@@ -72,7 +76,7 @@ impl Codec for SourceCodec {
 
         let size: usize = packet.body.len() + MIN_PACKET_SIZE;
 
-        self.check_packet_size(size)?;
+        self.check_packet_size(size, MAX_PACKET_SIZE_OUTGOING)?;
 
         let mut bytes = Vec::with_capacity(size + SIZE_FIELD_BYTES);
 
@@ -96,7 +100,7 @@ impl Codec for SourceCodec {
         let size = usize::try_from(raw_size)
             .map_err(|_| CodecError::InvalidPacketSize(raw_size as isize))?;
 
-        self.check_packet_size(size)?;
+        self.check_packet_size(size, MAX_PACKET_SIZE_INCOMING)?;
 
         if bytes.len() != size {
             return Err(CodecError::PacketSizeMismatch);
@@ -110,7 +114,6 @@ impl Codec for SourceCodec {
         let r#type: i32 = bytes.get_i32_le();
 
         let body: Vec<u8> = bytes[..bytes.len() - 2].to_vec();
-        self.check_unexpected_null(&body)?;
 
         Ok(Self::Packet { id, r#type, body })
     }
@@ -133,7 +136,8 @@ impl SourceClient {
         self.stream.read_exact(&mut size_bytes).await?;
         let size = i32::from_le_bytes(size_bytes) as usize;
 
-        self.codec.check_packet_size(size)?;
+        self.codec
+            .check_packet_size(size, MAX_PACKET_SIZE_INCOMING)?;
 
         let mut bytes = vec![0; SIZE_FIELD_BYTES + size];
         bytes[..SIZE_FIELD_BYTES].copy_from_slice(&size_bytes);
@@ -150,8 +154,10 @@ impl SourceClient {
             Authentication::Password(password) => password,
         };
 
+        let auth_packet_id = self.next_request_id();
+
         let auth_packet = SourcePacket {
-            id: self.next_id,
+            id: auth_packet_id,
             r#type: SERVERDATA_AUTH,
             body: password.into_bytes(),
         };
@@ -161,18 +167,12 @@ impl SourceClient {
         loop {
             let response = self.read_next_packet().await?;
 
-            println!("{response:?}");
-
-            if response.r#type != SERVERDATA_AUTH_RESPONSE {
+            if response.r#type != SERVERDATA_AUTH_RESPONSE && response.id == auth_packet_id {
                 continue;
             }
 
             if response.id == -1 {
                 return Err(ClientError::AuthenticationError);
-            }
-
-            if response.id != auth_packet.id {
-                return Err(ClientError::IdMismatch);
             }
 
             break;
@@ -208,18 +208,40 @@ impl Client for SourceClient {
 
     async fn execute(&mut self, command: &str) -> Result<String, ClientError> {
         with_timeout(self.timeout, async {
-            let packet = SourcePacket {
-                id: self.next_request_id(),
+            let command_packet_id = self.next_request_id();
+            let command_packet = SourcePacket {
+                id: command_packet_id,
                 r#type: SERVERDATA_EXECCOMMAND,
                 body: command.into(),
             };
+            self.write_packet(&command_packet).await?;
 
-            self.write_packet(&packet).await?;
+            let check_id = self.next_request_id();
+            self.write_packet(&SourcePacket {
+                id: check_id,
+                r#type: SERVERDATA_RESPONSE_VALUE,
+                body: vec![],
+            })
+            .await?;
 
-            let answer = self.read_next_packet().await?;
+            let mut result = String::new();
 
-            String::from_utf8(answer.body)
-                .map_err(|_| ClientError::CodecError(CodecError::MalformedBody))
+            loop {
+                let response = self.read_next_packet().await?;
+
+                if response.id == command_packet_id {
+                    let body = String::from_utf8(response.body)
+                        .map_err(|_| ClientError::CodecError(CodecError::MalformedBody))?;
+
+                    result.push_str(&body);
+                }
+
+                if response.id == check_id {
+                    break;
+                }
+            }
+
+            Ok::<_, ClientError>(result)
         })
         .await
     }
@@ -425,12 +447,12 @@ mod tests {
         let packet = SourcePacket {
             id: 42,
             r#type: SERVERDATA_EXECCOMMAND,
-            body: vec![1; MAX_PACKET_SIZE - MIN_PACKET_SIZE],
+            body: vec![1; MAX_PACKET_SIZE_OUTGOING - MIN_PACKET_SIZE],
         };
 
         let encoded = codec.encode(&packet).unwrap();
 
-        assert_eq!(encoded.len(), MAX_PACKET_SIZE + SIZE_FIELD_BYTES);
+        assert_eq!(encoded.len(), MAX_PACKET_SIZE_OUTGOING + SIZE_FIELD_BYTES);
         assert_eq!(codec.decode(&encoded).unwrap(), packet);
     }
 

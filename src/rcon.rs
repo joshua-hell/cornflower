@@ -53,9 +53,6 @@ pub enum ClientError {
 
     #[error("timeout after {0:?}")]
     Timeout(Duration),
-
-    #[error("id mismatch")]
-    IdMismatch,
 }
 
 pub struct ConnectionConfig {

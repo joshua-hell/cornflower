@@ -30,14 +30,13 @@ pub enum CodecError {
     MalformedBody,
 }
 
-pub trait Codec {
-    type Packet;
-
+/// A `Packet` that gets send or received from a server
+pub trait Packet: Sized {
     /// Encode a `Packet` into a series of bytes
-    fn encode(&self, packet: &Self::Packet) -> Result<Vec<u8>, CodecError>;
+    fn encode(&self) -> Result<Vec<u8>, CodecError>;
 
     /// Decode a series of bytes into a `Packet`
-    fn decode(&self, data: &[u8]) -> Result<Self::Packet, CodecError>;
+    fn decode(data: &[u8]) -> Result<Self, CodecError>;
 }
 
 #[derive(Error, Debug)]
@@ -66,18 +65,45 @@ pub enum Authentication {
     Password(String),
 }
 
+/// A `Client` handles authentication and packet framing
 #[async_trait]
-pub trait Client {
-    /// Connect to a remote server, creating a new `Client`
-    async fn connect(config: ConnectionConfig) -> Result<Self, ClientError>
-    where
-        Self: Sized;
+pub trait Client: Sized {
+    /// Connect and authenticate to a remote server, creating a new `Client`
+    async fn connect(config: &ConnectionConfig) -> Result<Self, ClientError>;
 
-    /// Execute a command
+    /// Execute a command on the remote server
     async fn execute(&mut self, command: &str) -> Result<String, ClientError>;
 }
 
-/// Run a `Future` with a given timeout and mapping `Elapsed` to a `ClientError::Timeout`
+/// A `Connection` handles the connection to a remote server and automatically reconnects on errors
+pub struct Connection<C: Client> {
+    config: ConnectionConfig,
+    client: Option<C>,
+}
+
+impl<C: Client> Connection<C> {
+    pub fn new(config: ConnectionConfig) -> Self {
+        Self {
+            config,
+            client: None,
+        }
+    }
+
+    pub async fn execute(&mut self, command: &str) -> Result<String, ClientError> {
+        let mut client = match self.client.take() {
+            Some(client) => client,
+            None => C::connect(&self.config).await?,
+        };
+
+        let response = client.execute(command).await?;
+
+        self.client = Some(client);
+
+        Ok(response)
+    }
+}
+
+/// Executes a `Future` with a timeout and mapping occuring errors to `ClientError`
 async fn with_timeout<T, E>(
     duration: Duration,
     future: impl Future<Output = Result<T, E>>,

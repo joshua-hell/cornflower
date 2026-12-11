@@ -2,6 +2,8 @@
 
 pub mod source;
 
+pub use secrecy;
+
 use std::{io, time::Duration};
 
 use async_trait::async_trait;
@@ -65,7 +67,7 @@ pub struct ConnectionConfig {
 
 pub enum Authentication {
     None,
-    Password(String),
+    Password(secrecy::SecretString),
 }
 
 /// A `Client` handles authentication and packet framing

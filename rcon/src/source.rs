@@ -3,6 +3,7 @@
 
 use async_trait::async_trait;
 use bytes::{Buf, BufMut};
+use secrecy::{ExposeSecret, SecretString};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
@@ -150,7 +151,7 @@ where
 
     async fn authenticate(&mut self, authentication: &Authentication) -> Result<(), ClientError> {
         let password = match authentication {
-            Authentication::None => String::from(""),
+            Authentication::None => SecretString::from(""),
             Authentication::Password(password) => password.clone(),
         };
 
@@ -159,7 +160,7 @@ where
         let auth_packet = SourcePacket {
             id: auth_packet_id,
             r#type: SERVERDATA_AUTH,
-            body: password.into_bytes(),
+            body: password.expose_secret().to_owned().into_bytes(),
         };
 
         self.write_packet(&auth_packet).await?;

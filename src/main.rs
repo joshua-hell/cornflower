@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use egui::Color32;
 use jiff::Timestamp;
+use rcon::secrecy::{SecretString, zeroize::Zeroize};
 use rcon::{
     Authentication, ClientError, Connection, ConnectionConfig, ConnectionState,
     source::SourceClient,
@@ -50,6 +51,7 @@ struct App {
     command_input: String,
     address_input: String,
     password_input: String,
+    password: SecretString,
     history: Vec<HistoryEntry>,
 
     connection: Option<ConnectionHandle>,
@@ -64,6 +66,7 @@ impl App {
             command_input: String::default(),
             address_input: String::default(),
             password_input: String::default(),
+            password: SecretString::default(),
             history: Vec::new(),
             connection: None,
             pending: None,
@@ -120,8 +123,12 @@ impl eframe::App for App {
             let _response = ui.add(egui::TextEdit::singleline(&mut self.address_input));
 
             ui.label("Password");
-            let _response =
+            let response =
                 ui.add(egui::TextEdit::singleline(&mut self.password_input).password(true));
+
+            if response.lost_focus() {
+                self.password = SecretString::from(self.password_input.clone());
+            }
 
             if ui
                 .add_enabled(
@@ -135,7 +142,7 @@ impl eframe::App for App {
                     &self.rt.clone(),
                     Connection::<SourceClient>::new(ConnectionConfig {
                         address: self.address_input.clone(),
-                        authentication: Authentication::Password(self.password_input.clone()),
+                        authentication: Authentication::Password(self.password.clone()),
                         timeout: Duration::from_secs(10),
                     }),
                     ui.ctx().clone(),
@@ -144,6 +151,8 @@ impl eframe::App for App {
                 if let Some(connection) = self.connection.as_mut() {
                     connection.connect();
                 }
+
+                self.password_input.zeroize();
             }
 
             if ui

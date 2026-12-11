@@ -9,6 +9,7 @@ tokio = { workspace = true }
 
 async-trait = "0.1.92"
 bytes = "1.12.1"
+secrecy = "0.10.3"
 thiserror = "2.0.21"
 
 [dev-dependencies]

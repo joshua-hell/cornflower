@@ -1,18 +1,19 @@
 use std::time::Duration;
 
-use cornflower::{
-    connection_actor::ConnectionHandle,
-    rcon::{
-        Authentication, ClientError, Connection, ConnectionConfig, ConnectionState,
-        source::SourceClient,
-    },
-};
 use egui::Color32;
 use jiff::Timestamp;
+use rcon::{
+    Authentication, ClientError, Connection, ConnectionConfig, ConnectionState,
+    source::SourceClient,
+};
 use tokio::{
     runtime,
     sync::oneshot::{self, error::TryRecvError},
 };
+
+use crate::connection_actor::ConnectionHandle;
+
+mod connection_actor;
 
 enum HistoryEntryType {
     Info,
@@ -122,7 +123,14 @@ impl eframe::App for App {
             let _response =
                 ui.add(egui::TextEdit::singleline(&mut self.password_input).password(true));
 
-            if ui.add(egui::Button::new("Connect")).clicked() {
+            if ui
+                .add_enabled(
+                    self.state != ConnectionState::Connected
+                        && self.state != ConnectionState::Connecting,
+                    egui::Button::new("Connect"),
+                )
+                .clicked()
+            {
                 self.connection = Some(ConnectionHandle::new(
                     &self.rt.clone(),
                     Connection::<SourceClient>::new(ConnectionConfig {
@@ -135,6 +143,18 @@ impl eframe::App for App {
 
                 if let Some(connection) = self.connection.as_mut() {
                     connection.connect();
+                }
+            }
+
+            if ui
+                .add_enabled(
+                    self.state == ConnectionState::Connected,
+                    egui::Button::new("Disconnect"),
+                )
+                .clicked()
+            {
+                if let Some(connection) = self.connection.as_mut() {
+                    connection.disconnect();
                 }
             }
 

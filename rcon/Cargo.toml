@@ -1,0 +1,15 @@
+[package]
+name = "rcon"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+
+async-trait = "0.1.92"
+bytes = "1.12.1"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tokio-test = { workspace = true }

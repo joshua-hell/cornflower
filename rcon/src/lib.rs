@@ -1,5 +1,7 @@
 //! Generic abstractions for all RCON implementations
 
+pub mod source;
+
 use std::{io, time::Duration};
 
 use async_trait::async_trait;
@@ -8,8 +10,6 @@ use tokio::{
     sync::watch,
     time::{self},
 };
-
-pub mod source;
 
 /// An error that occurs while en-/decoding a packet
 #[derive(Error, Debug, PartialEq)]
@@ -94,6 +94,7 @@ pub struct Connection<C: Client> {
 }
 
 impl<C: Client> Connection<C> {
+    /// Creates a new disconnected `Connection`
     pub fn new(config: ConnectionConfig) -> Self {
         Self {
             config,
@@ -102,6 +103,7 @@ impl<C: Client> Connection<C> {
         }
     }
 
+    /// Executes a command, reconnects automatically
     pub async fn execute(&mut self, command: &str) -> Result<String, ClientError> {
         let mut client = match self.client.take() {
             Some(client) => client,
@@ -125,6 +127,7 @@ impl<C: Client> Connection<C> {
         Ok(response)
     }
 
+    /// If disconnected, connect to the server
     pub async fn connect(&mut self) -> Result<(), ClientError> {
         if self.client.is_some() {
             return Ok(());
@@ -144,10 +147,20 @@ impl<C: Client> Connection<C> {
         Ok(())
     }
 
-    pub fn state(&self) -> ConnectionState {
-        *self.state.borrow()
+    /// If connected, disconnect
+    pub async fn disconnect(&mut self) -> Result<(), ClientError> {
+        if self.client.is_none() {
+            return Ok(());
+        }
+
+        self.client = None;
+
+        self.set_state(ConnectionState::Disconnected);
+
+        Ok(())
     }
 
+    /// Returns a subscription to the `ConnectionState`
     pub fn subscribe(&self) -> watch::Receiver<ConnectionState> {
         self.state.subscribe()
     }

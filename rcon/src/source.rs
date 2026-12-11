@@ -8,10 +8,10 @@ use tokio::{
     net::TcpStream,
 };
 
-use crate::rcon::{
+use crate::{
     Authentication, Client,
     ClientError::{self},
-    CodecError, ConnectionConfig, Packet, with_timeout,
+    CodecError, ConnectionConfig, Packet,
 };
 
 // request and response types declared as described in the Valve RCON documentation
@@ -229,7 +229,7 @@ where
 #[async_trait]
 impl Client for SourceClient {
     async fn connect(config: &ConnectionConfig) -> Result<Self, ClientError> {
-        let stream = with_timeout(config.timeout, TcpStream::connect(&config.address)).await?;
+        let stream = TcpStream::connect(&config.address).await?;
 
         let mut client = Self::new(stream);
 

@@ -3,7 +3,7 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-use crate::rcon::{Client, ClientError, Connection, ConnectionState};
+use rcon::{Client, ClientError, Connection, ConnectionState};
 
 enum ConnectionMessage {
     Execute {
@@ -11,6 +11,7 @@ enum ConnectionMessage {
         respond_to: oneshot::Sender<Result<String, ClientError>>,
     },
     Connect,
+    Disconnect,
 }
 
 struct ConnectionActor<C: Client> {
@@ -50,6 +51,9 @@ impl<C: Client + Send + 'static> ConnectionActor<C> {
             }
             ConnectionMessage::Connect => {
                 let _ = self.connection.connect().await;
+            }
+            ConnectionMessage::Disconnect => {
+                let _ = self.connection.disconnect().await;
             }
         };
 
@@ -103,6 +107,10 @@ impl ConnectionHandle {
 
     pub fn connect(&self) {
         let _ = self.messages.try_send(ConnectionMessage::Connect);
+    }
+
+    pub fn disconnect(&self) {
+        let _ = self.messages.try_send(ConnectionMessage::Disconnect);
     }
 
     pub fn state(&self) -> ConnectionState {

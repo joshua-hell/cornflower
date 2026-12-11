@@ -4,7 +4,10 @@ use std::{io, time::Duration};
 
 use async_trait::async_trait;
 use thiserror::Error;
-use tokio::time::{self};
+use tokio::{
+    sync::watch,
+    time::{self},
+};
 
 pub mod source;
 
@@ -75,10 +78,19 @@ pub trait Client: Sized {
     async fn execute(&mut self, command: &str) -> Result<String, ClientError>;
 }
 
-/// A `Connection` handles the connection to a remote server and automatically reconnects on errors
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionState {
+    Connected,
+    Connecting,
+    Disconnected,
+    Failed,
+}
+
+/// A `Connection` handles timeout and automatic reconnects on errors
 pub struct Connection<C: Client> {
     config: ConnectionConfig,
     client: Option<C>,
+    state: watch::Sender<ConnectionState>,
 }
 
 impl<C: Client> Connection<C> {
@@ -86,24 +98,66 @@ impl<C: Client> Connection<C> {
         Self {
             config,
             client: None,
+            state: watch::Sender::new(ConnectionState::Disconnected),
         }
     }
 
     pub async fn execute(&mut self, command: &str) -> Result<String, ClientError> {
         let mut client = match self.client.take() {
             Some(client) => client,
-            None => C::connect(&self.config).await?,
+            None => {
+                let client = with_timeout(self.config.timeout, C::connect(&self.config))
+                    .await
+                    .inspect_err(|_err| {
+                        self.set_state(ConnectionState::Failed);
+                    })?;
+
+                self.set_state(ConnectionState::Connected);
+
+                client
+            }
         };
 
-        let response = client.execute(command).await?;
+        let response = with_timeout(self.config.timeout, client.execute(command)).await?;
 
         self.client = Some(client);
 
         Ok(response)
     }
+
+    pub async fn connect(&mut self) -> Result<(), ClientError> {
+        if self.client.is_some() {
+            return Ok(());
+        }
+
+        self.set_state(ConnectionState::Connecting);
+
+        let client = with_timeout(self.config.timeout, C::connect(&self.config))
+            .await
+            .inspect_err(|_err| {
+                self.set_state(ConnectionState::Failed);
+            })?;
+
+        self.set_state(ConnectionState::Connected);
+        self.client = Some(client);
+
+        Ok(())
+    }
+
+    pub fn state(&self) -> ConnectionState {
+        *self.state.borrow()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<ConnectionState> {
+        self.state.subscribe()
+    }
+
+    fn set_state(&self, state: ConnectionState) {
+        self.state.send_replace(state);
+    }
 }
 
-/// Executes a `Future` with a timeout and mapping occuring errors to `ClientError`
+/// Executes a `Future` with a timeout and maps occuring errors to `ClientError`
 async fn with_timeout<T, E>(
     duration: Duration,
     future: impl Future<Output = Result<T, E>>,

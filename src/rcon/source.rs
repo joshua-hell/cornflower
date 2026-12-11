@@ -1,8 +1,6 @@
 //! Implementation for the [Source RCON](https://developer.valvesoftware.com/wiki/Source_RCON_Protocol)
 //! and Source2 RCON protocol
 
-use std::time::Duration;
-
 use async_trait::async_trait;
 use bytes::{Buf, BufMut};
 use tokio::{
@@ -118,7 +116,6 @@ impl Packet for SourcePacket {
 
 pub struct SourceClient<T = TcpStream> {
     io: T,
-    timeout: Duration,
     next_id: i32,
 }
 
@@ -126,12 +123,8 @@ impl<T> SourceClient<T>
 where
     T: AsyncRead + AsyncWrite + Send + Unpin,
 {
-    fn new(timeout: Duration, io: T) -> Self {
-        Self {
-            io,
-            next_id: 0,
-            timeout: timeout,
-        }
+    fn new(io: T) -> Self {
+        Self { io, next_id: 0 }
     }
 
     async fn read_packet(&mut self) -> Result<SourcePacket, ClientError> {
@@ -156,81 +149,75 @@ where
     }
 
     async fn authenticate(&mut self, authentication: &Authentication) -> Result<(), ClientError> {
-        with_timeout(self.timeout, async {
-            let password = match authentication {
-                Authentication::None => String::from(""),
-                Authentication::Password(password) => password.clone(),
-            };
+        let password = match authentication {
+            Authentication::None => String::from(""),
+            Authentication::Password(password) => password.clone(),
+        };
 
-            let auth_packet_id = self.next_request_id();
+        let auth_packet_id = self.next_request_id();
 
-            let auth_packet = SourcePacket {
-                id: auth_packet_id,
-                r#type: SERVERDATA_AUTH,
-                body: password.into_bytes(),
-            };
+        let auth_packet = SourcePacket {
+            id: auth_packet_id,
+            r#type: SERVERDATA_AUTH,
+            body: password.into_bytes(),
+        };
 
-            self.write_packet(&auth_packet).await?;
+        self.write_packet(&auth_packet).await?;
 
-            loop {
-                let response = self.read_packet().await?;
+        loop {
+            let response = self.read_packet().await?;
 
-                if response.r#type != SERVERDATA_AUTH_RESPONSE {
-                    continue;
-                }
-
-                if response.id == -1 {
-                    return Err(ClientError::AuthenticationError);
-                }
-
-                if response.id == auth_packet_id {
-                    break;
-                }
+            if response.r#type != SERVERDATA_AUTH_RESPONSE {
+                continue;
             }
 
-            Ok(())
-        })
-        .await
+            if response.id == -1 {
+                return Err(ClientError::AuthenticationError);
+            }
+
+            if response.id == auth_packet_id {
+                break;
+            }
+        }
+
+        Ok(())
     }
 
     async fn execute(&mut self, command: &str) -> Result<String, ClientError> {
-        with_timeout(self.timeout, async {
-            let command_packet_id = self.next_request_id();
-            let command_packet = SourcePacket {
-                id: command_packet_id,
-                r#type: SERVERDATA_EXECCOMMAND,
-                body: command.into(),
-            };
-            self.write_packet(&command_packet).await?;
+        let command_packet_id = self.next_request_id();
+        let command_packet = SourcePacket {
+            id: command_packet_id,
+            r#type: SERVERDATA_EXECCOMMAND,
+            body: command.into(),
+        };
+        self.write_packet(&command_packet).await?;
 
-            let check_id = self.next_request_id();
-            self.write_packet(&SourcePacket {
-                id: check_id,
-                r#type: SERVERDATA_RESPONSE_VALUE,
-                body: vec![],
-            })
-            .await?;
+        let check_id = self.next_request_id();
+        self.write_packet(&SourcePacket {
+            id: check_id,
+            r#type: SERVERDATA_RESPONSE_VALUE,
+            body: vec![],
+        })
+        .await?;
 
-            let mut result = String::new();
+        let mut result = String::new();
 
-            loop {
-                let response = self.read_packet().await?;
+        loop {
+            let response = self.read_packet().await?;
 
-                if response.id == command_packet_id {
-                    let body = String::from_utf8(response.body)
-                        .map_err(|_| ClientError::CodecError(CodecError::MalformedBody))?;
+            if response.id == command_packet_id {
+                let body = String::from_utf8(response.body)
+                    .map_err(|_| ClientError::CodecError(CodecError::MalformedBody))?;
 
-                    result.push_str(&body);
-                }
-
-                if response.id == check_id {
-                    break;
-                }
+                result.push_str(&body);
             }
 
-            Ok::<_, ClientError>(result)
-        })
-        .await
+            if response.id == check_id {
+                break;
+            }
+        }
+
+        Ok::<_, ClientError>(result)
     }
 
     fn next_request_id(&mut self) -> i32 {
@@ -244,7 +231,7 @@ impl Client for SourceClient {
     async fn connect(config: &ConnectionConfig) -> Result<Self, ClientError> {
         let stream = with_timeout(config.timeout, TcpStream::connect(&config.address)).await?;
 
-        let mut client = Self::new(config.timeout, stream);
+        let mut client = Self::new(stream);
 
         client.authenticate(&config.authentication).await?;
 

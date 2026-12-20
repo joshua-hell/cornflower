@@ -3,16 +3,15 @@
 
 use async_trait::async_trait;
 use bytes::{Buf, BufMut};
-use secrecy::{ExposeSecret, SecretString};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
 };
 
 use crate::{
-    Authentication, Client,
+    Authentication, Client, ClientConfig,
     ClientError::{self},
-    CodecError, ConnectionConfig, Packet,
+    CodecError, Packet, with_timeout,
 };
 
 // request and response types declared as described in the Valve RCON documentation
@@ -115,8 +114,10 @@ impl Packet for SourcePacket {
     }
 }
 
+#[derive(Debug)]
 pub struct SourceClient<T = TcpStream> {
     io: T,
+    config: ClientConfig,
     next_id: i32,
 }
 
@@ -124,8 +125,12 @@ impl<T> SourceClient<T>
 where
     T: AsyncRead + AsyncWrite + Send + Unpin,
 {
-    fn new(io: T) -> Self {
-        Self { io, next_id: 0 }
+    fn new(io: T, config: ClientConfig) -> Self {
+        Self {
+            io,
+            config,
+            next_id: 0,
+        }
     }
 
     async fn read_packet(&mut self) -> Result<SourcePacket, ClientError> {
@@ -151,7 +156,7 @@ where
 
     async fn authenticate(&mut self, authentication: &Authentication) -> Result<(), ClientError> {
         let password = match authentication {
-            Authentication::None => SecretString::from(""),
+            Authentication::None => String::from(""),
             Authentication::Password(password) => password.clone(),
         };
 
@@ -160,7 +165,7 @@ where
         let auth_packet = SourcePacket {
             id: auth_packet_id,
             r#type: SERVERDATA_AUTH,
-            body: password.expose_secret().to_owned().into_bytes(),
+            body: password.into_bytes(),
         };
 
         self.write_packet(&auth_packet).await?;
@@ -173,7 +178,7 @@ where
             }
 
             if response.id == -1 {
-                return Err(ClientError::AuthenticationError);
+                return Err(ClientError::Authentication);
             }
 
             if response.id == auth_packet_id {
@@ -208,7 +213,7 @@ where
 
             if response.id == command_packet_id {
                 let body = String::from_utf8(response.body)
-                    .map_err(|_| ClientError::CodecError(CodecError::MalformedBody))?;
+                    .map_err(|_| ClientError::Codec(CodecError::MalformedBody))?;
 
                 result.push_str(&body);
             }
@@ -229,18 +234,18 @@ where
 
 #[async_trait]
 impl Client for SourceClient {
-    async fn connect(config: &ConnectionConfig) -> Result<Self, ClientError> {
-        let stream = TcpStream::connect(&config.address).await?;
+    async fn connect(config: ClientConfig) -> Result<Self, ClientError> {
+        let stream = with_timeout(config.timeout, TcpStream::connect(&config.address)).await?;
 
-        let mut client = Self::new(stream);
+        let mut client = Self::new(stream, config.clone());
 
-        client.authenticate(&config.authentication).await?;
+        with_timeout(config.timeout, client.authenticate(&config.authentication)).await?;
 
         Ok(client)
     }
 
     async fn execute(&mut self, command: &str) -> Result<String, ClientError> {
-        self.execute(command).await
+        with_timeout(self.config.timeout, self.execute(command)).await
     }
 }
 

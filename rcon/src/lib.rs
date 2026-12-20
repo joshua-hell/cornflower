@@ -2,19 +2,14 @@
 
 pub mod source;
 
-pub use secrecy;
-
-use std::{io, time::Duration};
+use std::{fmt::Debug, hash::Hash, io, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use thiserror::Error;
-use tokio::{
-    sync::watch,
-    time::{self},
-};
+use tokio::time;
 
 /// An error that occurs while en-/decoding a packet
-#[derive(Error, Debug, PartialEq)]
+#[derive(Error, Debug, Clone, PartialEq)]
 pub enum CodecError {
     #[error("invalid packet size: {0}")]
     InvalidPacketSize(isize),
@@ -44,132 +39,57 @@ pub trait Packet: Sized {
     fn decode(data: &[u8]) -> Result<Self, CodecError>;
 }
 
-#[derive(Error, Debug)]
+#[derive(Error, Debug, Clone)]
 pub enum ClientError {
     #[error("{0}")]
-    IoError(#[from] io::Error),
+    Io(#[source] Arc<io::Error>),
 
     #[error("{0}")]
-    CodecError(#[from] CodecError),
+    Codec(#[from] CodecError),
 
     #[error("wrong authentication")]
-    AuthenticationError,
+    Authentication,
 
     #[error("timeout after {0:?}")]
     Timeout(Duration),
 }
 
-pub struct ConnectionConfig {
+impl From<io::Error> for ClientError {
+    fn from(value: io::Error) -> Self {
+        Self::Io(Arc::new(value))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
     pub address: String,
     pub authentication: Authentication,
     pub timeout: Duration,
 }
 
+impl Hash for ClientConfig {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.address.hash(state);
+        self.timeout.hash(state);
+    }
+}
+
+#[derive(Debug, Clone, Hash)]
 pub enum Authentication {
     None,
-    Password(secrecy::SecretString),
+    Password(String),
 }
 
 /// A `Client` handles authentication and packet framing
 #[async_trait]
-pub trait Client: Sized {
+pub trait Client: Debug + Send {
     /// Connect and authenticate to a remote server, creating a new `Client`
-    async fn connect(config: &ConnectionConfig) -> Result<Self, ClientError>;
+    async fn connect(config: ClientConfig) -> Result<Self, ClientError>
+    where
+        Self: Sized;
 
     /// Execute a command on the remote server
     async fn execute(&mut self, command: &str) -> Result<String, ClientError>;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectionState {
-    Connected,
-    Connecting,
-    Disconnected,
-    Failed,
-}
-
-/// A `Connection` handles timeout and automatic reconnects on errors
-pub struct Connection<C: Client> {
-    config: ConnectionConfig,
-    client: Option<C>,
-    state: watch::Sender<ConnectionState>,
-}
-
-impl<C: Client> Connection<C> {
-    /// Creates a new disconnected `Connection`
-    pub fn new(config: ConnectionConfig) -> Self {
-        Self {
-            config,
-            client: None,
-            state: watch::Sender::new(ConnectionState::Disconnected),
-        }
-    }
-
-    /// Executes a command, reconnects automatically
-    pub async fn execute(&mut self, command: &str) -> Result<String, ClientError> {
-        let mut client = match self.client.take() {
-            Some(client) => client,
-            None => {
-                let client = with_timeout(self.config.timeout, C::connect(&self.config))
-                    .await
-                    .inspect_err(|_err| {
-                        self.set_state(ConnectionState::Failed);
-                    })?;
-
-                self.set_state(ConnectionState::Connected);
-
-                client
-            }
-        };
-
-        let response = with_timeout(self.config.timeout, client.execute(command)).await?;
-
-        self.client = Some(client);
-
-        Ok(response)
-    }
-
-    /// If disconnected, connect to the server
-    pub async fn connect(&mut self) -> Result<(), ClientError> {
-        if self.client.is_some() {
-            return Ok(());
-        }
-
-        self.set_state(ConnectionState::Connecting);
-
-        let client = with_timeout(self.config.timeout, C::connect(&self.config))
-            .await
-            .inspect_err(|_err| {
-                self.set_state(ConnectionState::Failed);
-            })?;
-
-        self.set_state(ConnectionState::Connected);
-        self.client = Some(client);
-
-        Ok(())
-    }
-
-    /// If connected, disconnect
-    pub async fn disconnect(&mut self) -> Result<(), ClientError> {
-        if self.client.is_none() {
-            return Ok(());
-        }
-
-        self.client = None;
-
-        self.set_state(ConnectionState::Disconnected);
-
-        Ok(())
-    }
-
-    /// Returns a subscription to the `ConnectionState`
-    pub fn subscribe(&self) -> watch::Receiver<ConnectionState> {
-        self.state.subscribe()
-    }
-
-    fn set_state(&self, state: ConnectionState) {
-        self.state.send_replace(state);
-    }
 }
 
 /// Executes a `Future` with a timeout and maps occuring errors to `ClientError`
